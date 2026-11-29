@@ -99,6 +99,7 @@ function systemDevMiddleware(
 
 function copyLocalSystemPlugin(
   cwd: string,
+  outputDirectory: string,
   packageName: (typeof localSystemPlugins)[number],
 ): { importPath: string; stylePath: string } {
   const packageRoot = join(cwd, 'node_modules', ...packageName.split('/'));
@@ -129,8 +130,8 @@ function copyLocalSystemPlugin(
   }
 
   const outDir = join(
-    cwd,
-    'dist/extras/js',
+    outputDirectory,
+    'extras/js',
     ...packageName.split('/'),
     manifest.version,
   );
@@ -153,13 +154,22 @@ function copyLocalSystemPlugin(
 }
 
 function IBizVitePlugin(): Plugin[] {
+  let projectRoot: string;
+  let outputDirectory: string;
   const p: Plugin = {
     name: 'iBizSys:System',
     apply: 'build',
+    configResolved(config) {
+      projectRoot = config.root;
+      outputDirectory = resolve(config.root, config.build.outDir);
+    },
     async closeBundle() {
-      const cwd = process.cwd();
+      if (!projectRoot || !outputDirectory) {
+        throw new Error('Build output must be resolved before publishing assets');
+      }
+      const cwd = projectRoot;
       const baseModule = join(cwd, 'node_modules/@ibiz-template');
-      const baseOutModule = join(cwd, 'dist/extras/js/@ibiz-template');
+      const baseOutModule = join(outputDirectory, 'extras/js/@ibiz-template');
       // 创建目录
       mkdirSync(baseOutModule, { recursive: true });
       // eslint-disable-next-line no-lone-blocks
@@ -191,11 +201,11 @@ function IBizVitePlugin(): Plugin[] {
       const localPluginAssets = new Map(
         localSystemPlugins.map(packageName => [
           packageName,
-          copyLocalSystemPlugin(cwd, packageName),
+          copyLocalSystemPlugin(cwd, outputDirectory, packageName),
         ]),
       );
       // 重新改写 index.html 部分代码
-      const htmlFilePath = join(cwd, 'dist/index.html');
+      const htmlFilePath = join(outputDirectory, 'index.html');
       if (existsSync(htmlFilePath)) {
         let html = readFileSync(htmlFilePath, 'utf-8');
         html = html
@@ -241,8 +251,8 @@ function IBizVitePlugin(): Plugin[] {
       // 重新修改 system-import.json 补充时间戳
       {
         const systemImportPath = join(
-          cwd,
-          'dist/extras/json/system-import.json',
+          outputDirectory,
+          'extras/json/system-import.json',
         );
         if (existsSync(systemImportPath)) {
           const content = readFileSync(systemImportPath, 'utf-8');
@@ -287,7 +297,7 @@ function IBizVitePlugin(): Plugin[] {
       }
       // 修改 dist/environments/environment.js 把 dev 模式改为 false
       {
-        const envPath = join(cwd, 'dist/environments/environment.js');
+        const envPath = join(outputDirectory, 'environments/environment.js');
         if (existsSync(envPath)) {
           let env = readFileSync(envPath, 'utf-8');
           if (env) {
