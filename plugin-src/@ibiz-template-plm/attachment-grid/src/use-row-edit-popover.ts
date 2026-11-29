@@ -10,17 +10,20 @@ function useRowEditPopover(tableRef, controller) {
     i = ref(),
     c = reactive({}),
     s = u => {
-      if (!tableRef.value) throw new RuntimeError('找不到表格组件引用');
+      if (!tableRef.value)
+        throw new RuntimeError(ibiz.i18n.t('control.common.citeErrMessage'));
       const h = tableRef.value.$el;
       let f = '.el-table__row';
       u.data.srfkey && (f += '.id-'.concat(u.data.srfkey));
       const p = h.querySelector(f);
-      if (!p) throw new RuntimeError('找不到对应的表格行dom元素');
+      if (!p)
+        throw new RuntimeError(ibiz.i18n.t('control.common.noDomErrMessage'));
       return p;
     },
     l = async u => {
       const h = s(u);
-      if (!n) throw new RuntimeError('拿不到pop组件的实例');
+      if (!n)
+        throw new RuntimeError(ibiz.i18n.t('control.common.noPopErrMessage'));
       const f = n.$el,
         { x: p, y: m } = await computePosition(h, f, {
           placement: 'bottom',

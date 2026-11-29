@@ -7,6 +7,7 @@ import { defineComponent as GL, ref as ea, nextTick as Kh, onMounted as FL, onBe
 import { useControlController as WL, useNamespace as $L } from "@ibiz-template/vue3-util";
 import { createUUID as UL } from "qx-util";
 import { clone as Jh } from "@ibiz-template/core";
+import { translatePlmLabel } from "../../../../src/locale/model-locale";
 class YL {
   constructor() {
     qh(this, "component", "ChartGrid");
@@ -43936,7 +43937,7 @@ class gX extends BL {
       );
       const p = ((f = this.generator.chartUserParam) == null ? void 0 : f.gridHeaders) || [];
       if (p.length === 0)
-        throw ibiz.message.error("未配置表格");
+        throw ibiz.message.error(translatePlmLabel("未配置表格", ibiz.i18n.getLang()));
       if (p.length === 1 && p[0].id === "srfgroup") {
         if (a.push({
           id: "filter_type",
@@ -44068,7 +44069,7 @@ class gX extends BL {
       else {
         const S = ((d = this.generator.chartUserParam) == null ? void 0 : d.gridHeaders) || [];
         if (S.length === 0)
-          throw ibiz.message.error("未配置表格");
+          throw ibiz.message.error(translatePlmLabel("未配置表格", ibiz.i18n.getLang()));
         a = S;
       }
       m && m.length > 0 && m.forEach((S) => {

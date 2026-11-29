@@ -1753,5 +1753,11 @@
   "收藏时间": "Favorited Time",
   "有效期": "Validity Period",
   "仅显示已发布版本": "Show published versions only",
-  "恢复此版本": "Restore This Version"
+  "恢复此版本": "Restore This Version",
+  "未配置表格": "Table is not configured",
+  "今天": "Today",
+  "明天": "Tomorrow",
+  "下周": "Next Week",
+  "日期": "Date",
+  "设置日期": "Set Date"
 }

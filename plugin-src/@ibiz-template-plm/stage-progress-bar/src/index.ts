@@ -9,6 +9,7 @@ import { isArray as ve } from "qx-util";
 import { isUndefined as we } from "lodash-es";
 import T from "dayjs";
 import { RuntimeModelError as Ce } from "@ibiz-template/core";
+import { translatePlmLabel } from "../../../../src/locale/model-locale";
 const W = /* @__PURE__ */ he({
   name: "IBizStageProgressBar",
   props: {
@@ -108,16 +109,16 @@ const W = /* @__PURE__ */ he({
     }, f = (e, o) => {
       A(e, o);
     }, c = [{
-      text: "今天",
+      get text() { return translatePlmLabel("今天", ibiz.i18n.getLang()); },
       value: () => /* @__PURE__ */ new Date()
     }, {
-      text: "明天",
+      get text() { return translatePlmLabel("明天", ibiz.i18n.getLang()); },
       value: () => {
         const e = /* @__PURE__ */ new Date();
         return e.setTime(e.getTime() + 3600 * 1e3 * 24), e;
       }
     }, {
-      text: "下周",
+      get text() { return translatePlmLabel("下周", ibiz.i18n.getLang()); },
       value: () => {
         const e = /* @__PURE__ */ new Date();
         return e.setTime(e.getTime() + 3600 * 1e3 * 24 * 7), e;
@@ -133,12 +134,12 @@ const W = /* @__PURE__ */ he({
         return o ? t.dateFormat(o, t.dateShowConfig.format) : "";
       let s = [D("div", {
         class: l.be("date", "caption")
-      }, [K("日期")]), D("div", {
+      }, [K(translatePlmLabel("日期", ibiz.i18n.getLang()))]), D("div", {
         class: l.be("date", "time")
       }, [o ? t.dateFormat(o, t.dateShowConfig.format) : ""])];
       return e[t.isOperateField] && (s = [D("div", {
         class: l.be("date", "caption")
-      }, [K("设置日期")]), D(ge("el-date-picker"), {
+      }, [K(translatePlmLabel("设置日期", ibiz.i18n.getLang()))]), D(ge("el-date-picker"), {
         modelValue: h.value,
         "onUpdate:modelValue": (n) => h.value = n,
         type: "date",
