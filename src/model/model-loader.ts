@@ -23,7 +23,7 @@ import {
   registerCodeList,
 } from '@/publish/model';
 import { mergeUIActions } from './merge-ui-action';
-import { addPlmLanguageControl, localizePlmModel } from '@/locale/model-locale';
+import { addPlmLanguageControl, localizePlmModel, translatePlmLabel } from '@/locale/model-locale';
 import { installPlmCodeListLocale } from '@/locale/codelist-locale';
 
 /**
@@ -115,7 +115,7 @@ export class ModelLoader implements ModelLoaderProvider {
     // 当前主应用的默认首页作为应用首页
     if ((!appId || appId === ibiz.env.appId) && !ibiz.env.AppTitle) {
       if (app.caption) {
-        ibiz.env.AppTitle = app.caption;
+        ibiz.env.AppTitle = translatePlmLabel(app.caption, ibiz.i18n.getLang());
       }
     }
     // 注册代码表
