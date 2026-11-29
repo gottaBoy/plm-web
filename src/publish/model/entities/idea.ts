@@ -9424,12 +9424,6 @@ export default {
           id: 'dto',
         },
         {
-          codeName: 'form',
-          ctrlParam: true,
-          name: '表单对象',
-          id: 'form',
-        },
-        {
           codeName: 'Default',
           default: true,
           entityParam: true,
