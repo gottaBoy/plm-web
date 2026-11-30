@@ -21,6 +21,22 @@ export const displayKeys = new Set([
   'ruleInfo',
   'confirmMsg',
   'successMsg',
+  'realTitle',
+]);
+
+const dateFormatKeys = new Set([
+  'valueFormat',
+  'dateTimeFormat',
+  'format',
+  'TIMEFMT',
+]);
+
+const englishDateFormats = new Map([
+  ['YYYY年MM月DD日', 'YYYY-MM-DD'],
+  ['YYYY年MM月DD日 HH:mm', 'YYYY-MM-DD HH:mm'],
+  ['YYYY年MM月DD日 HH:mm:ss', 'YYYY-MM-DD HH:mm:ss'],
+  ['YYYY年MM月DD日 HH时mm分', 'YYYY-MM-DD HH:mm'],
+  ['YYYY年MM月DD日 HH时mm分ss秒', 'YYYY-MM-DD HH:mm:ss'],
 ]);
 
 export function normalizePlmLanguage(
@@ -36,6 +52,70 @@ export function translatePlmLabel(value: string, language: string): string {
     : value;
 }
 
+function translatePlmDateFormat(
+  value: string,
+  language: string,
+): string {
+  if (normalizePlmLanguage(language) !== 'en') return value;
+  return englishDateFormats.get(value) || value;
+}
+
+function localizeStaticHtml(content: string, language: string): string {
+  if (
+    normalizePlmLanguage(language) !== 'en' ||
+    !/[\u3400-\u9fff]/u.test(content)
+  ) {
+    return content;
+  }
+  const document = new DOMParser().parseFromString(content, 'text/html');
+  const walker = document.createTreeWalker(document.body, 4);
+  let changed = false;
+  let node = walker.nextNode();
+  while (node) {
+    if (!node.parentElement?.closest('script,style,code,pre,textarea,svg')) {
+      const text = node.textContent || '';
+      const trimmed = text.trim();
+      const translated = translatePlmLabel(trimmed, language);
+      if (translated !== trimmed) {
+        node.textContent = text.replace(trimmed, translated);
+        changed = true;
+      }
+    }
+    node = walker.nextNode();
+  }
+  return changed ? document.body.innerHTML : content;
+}
+
+function localizeStaticSvg(content: string, language: string): string {
+  if (
+    normalizePlmLanguage(language) !== 'en' ||
+    !/[\u3400-\u9fff]/u.test(content) ||
+    !/<svg[\s>]/i.test(content) ||
+    !/<(?:text|tspan)[\s>]/i.test(content)
+  ) {
+    return content;
+  }
+  const document = new DOMParser().parseFromString(content, 'image/svg+xml');
+  if (document.querySelector('parsererror')) return content;
+  let changed = false;
+  const walker = document.createTreeWalker(document.documentElement, 4);
+  let node = walker.nextNode();
+  while (node) {
+    if (node.parentElement?.closest('text,tspan')) {
+      const text = node.textContent || '';
+      const translated = translatePlmLabel(text.trim(), language);
+      if (translated !== text.trim()) {
+        node.textContent = text.replace(text.trim(), translated);
+        changed = true;
+      }
+    }
+    node = walker.nextNode();
+  }
+  return changed
+    ? new XMLSerializer().serializeToString(document.documentElement)
+    : content;
+}
+
 /** Translate declared UI metadata, never identifiers, scripts or business records. */
 export function localizePlmModel<T>(model: T, language: string): T {
   if (Array.isArray(model)) {
@@ -43,10 +123,21 @@ export function localizePlmModel<T>(model: T, language: string): T {
   }
   if (!model || typeof model !== 'object') return model;
   const result: Record<string, unknown> = {};
+  const rawItem = model as Record<string, unknown>;
   Object.entries(model).forEach(([key, value]) => {
     let translated = value;
     if (displayKeys.has(key) && typeof value === 'string') {
       translated = translatePlmLabel(value, language);
+    } else if (dateFormatKeys.has(key) && typeof value === 'string') {
+      translated = translatePlmDateFormat(value, language);
+    } else if (
+      key === 'content' &&
+      typeof value === 'string' &&
+      rawItem.contentType === 'HTML'
+    ) {
+      translated = localizeStaticHtml(value, language);
+    } else if (key === 'rawContent' && typeof value === 'string') {
+      translated = localizeStaticSvg(value, language);
     } else if (key === 'appDEFields' && Array.isArray(value)) {
       translated = value.map(field => {
         const localized = localizePlmModel(field, language);
@@ -55,6 +146,19 @@ export function localizePlmModel<T>(model: T, language: string): T {
         }
         return localized;
       });
+    } else if (
+      key === 'editorParams' &&
+      value && typeof value === 'object' && !Array.isArray(value) &&
+      rawItem.editorStyle === 'MANAGE' && rawItem.sysPFPluginId === 'manage'
+    ) {
+      const params = localizePlmModel(value, language) as Record<string, unknown>;
+      for (const label of ['toplabel', 'lastlabel']) {
+        const labelValue = params[label];
+        if (typeof labelValue === 'string') {
+          params[label] = translatePlmLabel(labelValue, language);
+        }
+      }
+      translated = params;
     } else if (typeof value === 'object') {
       translated = localizePlmModel(value, language);
     }
