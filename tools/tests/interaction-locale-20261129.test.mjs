@@ -49,6 +49,14 @@ function execute(relative) {
 
 const { displayKeys, localizePlmModel, translatePlmLabel } =
   execute('src/locale/model-locale.ts');
+const dateFormatKeys = new Set(['valueFormat', 'dateTimeFormat', 'format', 'TIMEFMT']);
+const englishDateFormats = new Map([
+  ['YYYY年MM月DD日', 'YYYY-MM-DD'],
+  ['YYYY年MM月DD日 HH:mm', 'YYYY-MM-DD HH:mm'],
+  ['YYYY年MM月DD日 HH:mm:ss', 'YYYY-MM-DD HH:mm:ss'],
+  ['YYYY年MM月DD日 HH时mm分', 'YYYY-MM-DD HH:mm'],
+  ['YYYY年MM月DD日 HH时mm分ss秒', 'YYYY-MM-DD HH:mm:ss'],
+]);
 
 function freeze(value) {
   if (value && typeof value === 'object') {
@@ -77,7 +85,10 @@ function displayOnly(source, translated) {
       displayOnly(value, translated[key]);
     } else {
       const expected = displayKeys.has(key) && typeof value === 'string'
-        ? translatePlmLabel(value, 'en') : value;
+        ? translatePlmLabel(value, 'en')
+        : dateFormatKeys.has(key) && typeof value === 'string'
+          ? englishDateFormats.get(value) || value
+          : value;
       assert.equal(translated[key], expected, `Unexpected change to ${key}`);
     }
   }

@@ -32,6 +32,14 @@ function execute(relative) {
 }
 
 const { displayKeys, localizePlmModel, translatePlmLabel } = execute('src/locale/model-locale.ts');
+const dateFormatKeys = new Set(['valueFormat', 'dateTimeFormat', 'format', 'TIMEFMT']);
+const englishDateFormats = new Map([
+  ['YYYY年MM月DD日', 'YYYY-MM-DD'],
+  ['YYYY年MM月DD日 HH:mm', 'YYYY-MM-DD HH:mm'],
+  ['YYYY年MM月DD日 HH:mm:ss', 'YYYY-MM-DD HH:mm:ss'],
+  ['YYYY年MM月DD日 HH时mm分', 'YYYY-MM-DD HH:mm'],
+  ['YYYY年MM月DD日 HH时mm分ss秒', 'YYYY-MM-DD HH:mm:ss'],
+]);
 const plain = value => JSON.parse(JSON.stringify(value));
 
 function deepFreeze(value) {
@@ -63,7 +71,10 @@ function assertDisplayOnly(original, translated, inFields = false) {
       (displayKeys.has(key) || inFields && key === 'logicName')) {
       assert.equal(translated[key], translatePlmLabel(value, 'en'));
     } else {
-      assert.equal(translated[key], value, `Non-display field changed: ${key}`);
+      const expected = dateFormatKeys.has(key) && typeof value === 'string'
+        ? englishDateFormats.get(value) || value
+        : value;
+      assert.equal(translated[key], expected, `Non-display field changed: ${key}`);
     }
   }
 }
