@@ -278,6 +278,30 @@ test('export headings localize while preserving field bindings, units and format
   }
 });
 
+test('knowledge and AI labels retain native fields, actions and navigation', () => {
+  for (const [view, original, expected, field] of [
+    ['ai-kb-tag-nested-grid-view', '标签值', 'Tag Value', 'value'],
+    ['ai-tool-grid-view', '工具标记', 'Tool Tag', 'tool_tag'],
+    ['ai-tool-grid-view', '超时时间', 'Timeout', 'timeout'],
+    ['ai-tool-grid-view', 'HTTP 方法', 'HTTP Method', 'api_method'],
+    ['ai-agent-conversation-grid-view', '会话标题', 'Conversation Title', 'title'],
+  ]) {
+    for (const source of actual(`views/${view}`, 'excelCaption', original, expected)) {
+      assert.equal(source.appDEFieldId, field);
+    }
+  }
+  const [knowledge] = actual('views/ai-knowledge-base-index-view', 'tooltip',
+    '知识库信息', 'Knowledge Base Information');
+  assert.equal(knowledge.uiactionId, 'open_kb_doc_info_view@ai_knowledge_base');
+  assert.equal(knowledge.uiactionTarget, 'SINGLEKEY');
+  const [newWindow] = actual('entities/insight-view', 'tooltip',
+    ' 新窗口打开', ' Open in New Window');
+  assert.equal(newWindow.id, 'open_new@insight_view');
+  assert.equal(newWindow.frontProcessType, 'OPENHTMLPAGE');
+  assert.equal(newWindow.htmlPageUrl, model('entities/insight-view').appDEUIActions
+    .find(action => action.id === newWindow.id).htmlPageUrl);
+});
+
 test('published-version filter and restore labels preserve version selection and action IDs', () => {
   const [filter] = actual('views/page-version-list-exp-view', 'placeHolder',
     '仅显示已发布版本', 'Show published versions only');
