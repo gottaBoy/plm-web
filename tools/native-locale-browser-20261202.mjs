@@ -26,6 +26,13 @@ function git(args, encoding = 'utf8') {
   return result.stdout;
 }
 
+export function validateApplicationCommit(commit = reviewedCommit,
+  resolveCommit = value => git(['rev-parse', `${value}^{commit}`]).trim()) {
+  assert.match(commit, /^[a-f0-9]{40}$/, 'Application selection requires an exact commit hash');
+  assert.equal(resolveCommit(commit), commit, 'Application hash must identify the commit itself');
+  return commit;
+}
+
 export function inspectSystemExports(source) {
   assert.ok(Buffer.byteLength(source) <= parserInputLimit,
     'SystemJS module exceeds the bounded parser input; do not attempt a whole-runtime parse');
@@ -146,9 +153,9 @@ function privateCredential(filename) {
   } finally { fs.closeSync(fd); }
 }
 
-async function exportSource(output) {
+async function exportSource(output, applicationCommit) {
   fs.mkdirSync(output, { mode: 0o700 });
-  const archive = spawn('git', ['archive', reviewedCommit, 'src', 'public', 'index.html',
+  const archive = spawn('git', ['archive', applicationCommit, 'src', 'public', 'index.html',
     'package.json', 'pnpm-lock.yaml', 'vite.config.ts', 'vite-plugins'], {
     cwd: project, stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -161,8 +168,9 @@ async function exportSource(output) {
   await Promise.all([wait(archive), wait(extract)]);
 }
 
-export async function preflight({ output, credentials, sourceExport }) {
-  assert.equal(git(['rev-parse', `${reviewedCommit}^{commit}`]).trim(), reviewedCommit);
+export async function preflight({ output, credentials, sourceExport,
+  applicationCommit = reviewedCommit }) {
+  applicationCommit = validateApplicationCommit(applicationCommit);
   const parent = fs.realpathSync(path.dirname(output));
   assert.ok(parent.startsWith(`${workspace}/.artifacts/`),
     'Private evidence must be in a task-owned artifacts directory');
@@ -170,24 +178,25 @@ export async function preflight({ output, credentials, sourceExport }) {
   fs.mkdirSync(output, { mode: 0o700 });
   const write = (name, value) => fs.writeFileSync(path.join(output, name),
     `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
-  const report = { commit: reviewedCommit, status: 'PREFLIGHT_INCOMPLETE',
+  const report = { commit: applicationCommit, status: 'PREFLIGHT_INCOMPLETE',
     sourceServerLaunched: false, browserAcceptance: false, sharedDistUsed: false,
     fullBuildRun: false, dependencyInstallRun: false, blockers: [] };
   const source = sourceExport ? fs.realpathSync(sourceExport) : path.join(output, 'source');
-  if (!sourceExport) await exportSource(source);
+  if (!sourceExport) await exportSource(source, applicationCommit);
   assert.ok(source.startsWith(`${workspace}/.artifacts/`),
     'Source inputs must be a private committed export');
-  const sourceFiles = git(['ls-tree', '-rz', '--full-tree', reviewedCommit, 'src', 'public',
+  const sourceFiles = git(['ls-tree', '-rz', '--full-tree', applicationCommit, 'src', 'public',
     'index.html', 'package.json', 'pnpm-lock.yaml', 'vite.config.ts', 'vite-plugins'])
     .split('\0').filter(Boolean).map(line => {
       const [metadata, relative] = line.split('\t');
       const [mode, type, oid] = metadata.split(' ');
       assert.equal(type, 'blob');
+      assert.ok(['100644', '100755'].includes(mode), 'Reviewed export contains a non-file');
       const bytes = fs.readFileSync(path.join(source, relative));
       const actualOid = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
       assert.equal(actualOid, oid, `Source export drift: ${relative}`);
       fs.chmodSync(path.join(source, relative), mode === '100755' ? 0o500 : 0o400);
-      return { path: relative, gitOid: oid, sha256: digest(bytes), bytes: bytes.length };
+      return { path: relative, mode, gitOid: oid, sha256: digest(bytes), bytes: bytes.length };
     });
   write('source-inputs.private.json', sourceFiles);
   report.exportedFiles = sourceFiles.length;
@@ -385,21 +394,108 @@ function processImage(pid) {
     hwmKiB: Number(status.match(/^VmHWM:\s+(\d+)/m)?.[1] || 0) };
 }
 
-export async function serveNativeSource({ output, sourceExport, manifest, port = 0 }) {
+export function selectProcessDescendants(root, images, tracked = []) {
+  const ids = new Set([root.pid]);
+  const byId = new Map(images.map(item => [item.pid, item]));
+  assert.equal(byId.get(root.pid)?.startTicks, root.startTicks, 'Root process image changed');
+  assert.equal(byId.get(root.pid)?.executable, root.executable, 'Root executable changed');
+  for (const item of tracked) {
+    const current = byId.get(item.pid);
+    if (current?.startTicks === item.startTicks && current.executable === item.executable) {
+      ids.add(item.pid);
+    }
+  }
+  let added = true;
+  while (added) {
+    added = false;
+    for (const item of byId.values()) {
+      if (!ids.has(item.pid) && ids.has(item.ppid) &&
+        BigInt(item.startTicks) >= BigInt(root.startTicks)) {
+        ids.add(item.pid);
+        added = true;
+      }
+    }
+  }
+  return [...ids].map(pid => byId.get(pid)).sort((a, b) => a.pid - b.pid);
+}
+
+export function validatePrivateOutput(output, artifactRoot = path.join(workspace, '.artifacts')) {
+  const root = fs.realpathSync(artifactRoot);
+  const destination = path.resolve(output);
+  const parent = fs.realpathSync(path.dirname(destination));
+  assert.ok(parent.startsWith(`${root}${path.sep}`),
+    'Source server output must be in a private task-owned artifacts directory');
+  const info = fs.statSync(parent);
+  assert.ok(info.isDirectory() && info.uid === process.geteuid() &&
+    (info.mode & 0o077) === 0, 'Source server output parent must be owned and private');
+  assert.ok(!fs.existsSync(destination), 'A new source-server evidence directory is required');
+  return path.join(parent, path.basename(destination));
+}
+
+export function verifyReviewedSourceManifest(source, inputs, expected) {
+  assert.ok(Array.isArray(inputs) && Array.isArray(expected));
+  const names = inputs.map(item => item.path);
+  assert.equal(new Set(names).size, names.length, 'Duplicate source manifest path');
+  for (const name of names) {
+    assert.ok(typeof name === 'string' && name.length > 0 && !path.isAbsolute(name) &&
+      !name.includes('\\') && name.split('/').every(part => part && part !== '.' && part !== '..'),
+    'Unsafe source manifest path');
+  }
+  assert.deepEqual([...names].sort(), expected.map(item => item.path).sort(),
+    'The manifest must cover the complete reviewed commit export');
+  const declared = new Map(inputs.map(item => [item.path, item]));
+  const actualNames = [];
+  const scan = (directory, prefix = '') => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      assert.ok(!entry.isSymbolicLink(), 'Source export cannot contain symlinks');
+      const name = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const filename = path.join(directory, entry.name);
+      if (entry.isDirectory()) scan(filename, name);
+      else {
+        assert.ok(entry.isFile(), 'Unexpected source export file type');
+        actualNames.push(name);
+      }
+    }
+  };
+  scan(source);
+  assert.deepEqual(actualNames.sort(), [...names].sort(), 'Unreviewed files in source export');
+  for (const item of expected) {
+    const metadata = declared.get(item.path);
+    assert.equal(metadata.mode, item.mode, `Reviewed Git mode mismatch: ${item.path}`);
+    assert.equal(metadata.gitOid, item.gitOid, `Reviewed Git identity mismatch: ${item.path}`);
+    const info = fs.statSync(path.join(source, item.path));
+    assert.equal((info.mode & 0o111) !== 0, item.mode === '100755',
+      `Source executable mode mismatch: ${item.path}`);
+    const bytes = fs.readFileSync(path.join(source, item.path));
+    const oid = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+    assert.equal(oid, item.gitOid, `Committed source drift: ${item.path}`);
+    assert.equal(bytes.length, metadata.bytes, `Source length mismatch: ${item.path}`);
+    assert.equal(digest(bytes), metadata.sha256, `Source digest mismatch: ${item.path}`);
+  }
+}
+
+export async function serveNativeSource({ output, sourceExport, manifest, port = 0,
+  applicationCommit = reviewedCommit }) {
   assert.ok(output && sourceExport && manifest);
+  applicationCommit = validateApplicationCommit(applicationCommit);
+  assert.ok(Number.isInteger(port) && port >= 0 && port <= 65535, 'Invalid loopback port');
   const source = fs.realpathSync(sourceExport);
   assert.ok(source.startsWith(`${workspace}/.artifacts/`));
-  assert.ok(!fs.existsSync(output), 'A new source-server evidence directory is required');
+  output = validatePrivateOutput(output);
+  const inputs = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+  const expected = git(['ls-tree', '-rz', '--full-tree', applicationCommit, 'src', 'public',
+    'index.html', 'package.json', 'pnpm-lock.yaml', 'vite.config.ts', 'vite-plugins'])
+    .split('\0').filter(Boolean).map(line => {
+      const [metadata, relative] = line.split('\t');
+      const [mode, type, oid] = metadata.split(' ');
+      assert.equal(type, 'blob');
+      assert.ok(['100644', '100755'].includes(mode), 'Reviewed export contains a non-file');
+      return { path: relative, mode, gitOid: oid };
+    });
+  verifyReviewedSourceManifest(source, inputs, expected);
   fs.mkdirSync(output, { mode: 0o700 });
   const log = (name, value) => fs.appendFileSync(path.join(output, name),
     `${JSON.stringify({ at: new Date().toISOString(), ...value })}\n`, { mode: 0o600 });
-  const inputs = JSON.parse(fs.readFileSync(manifest, 'utf8'));
-  assert.equal(inputs.find(item => item.path === 'src/locale/model-locale.ts')?.sha256,
-    'b11d78731a45b62f7b0705e5d9557f0b2b0d261c7daa0cce91b84a534cb0ac7b');
-  for (const input of inputs) {
-    assert.equal(digest(fs.readFileSync(path.join(source, input.path))), input.sha256,
-      `Committed source drift: ${input.path}`);
-  }
   const map = JSON.parse(fs.readFileSync(path.join(source, 'public/extras/json/system-import.json')));
   const moduleNames = new Set(Object.keys(map.imports));
   const assetRoots = Object.fromEntries(['core', 'runtime', 'model-helper', 'vue3-util',
@@ -410,17 +506,21 @@ export async function serveNativeSource({ output, sourceExport, manifest, port =
   const binding = processImage(process.pid);
   fs.writeFileSync(path.join(output, 'process-binding.private.json'), JSON.stringify(binding),
     { mode: 0o600 });
+  const tracked = new Map();
   const sample = () => {
-    const owned = [processImage(process.pid)];
-    const ids = new Set([process.pid]);
+    const images = [];
+    let disappearedOrUnavailable = 0;
     for (const name of fs.readdirSync('/proc').filter(name => /^\d+$/.test(name))) {
       try {
-        const item = processImage(Number(name));
-        if (ids.has(item.ppid)) { ids.add(item.pid); owned.push(item); }
-      } catch {}
+        images.push(processImage(Number(name)));
+      } catch { disappearedOrUnavailable += 1; }
     }
+    const owned = selectProcessDescendants(binding, images, [...tracked.values()]);
+    owned.forEach(item => tracked.set(item.pid, item));
     log('resources.private.jsonl', { processes: owned,
-      aggregateRssKiB: owned.reduce((sum, item) => sum + item.rssKiB, 0) });
+      aggregateRssKiB: owned.reduce((sum, item) => sum + item.rssKiB, 0),
+      scannedProcessImages: images.length, disappearedOrUnavailable,
+      snapshotRaceFreeClaimed: false });
     if (owned.some(item => item.rssKiB > 512 * 1024) ||
       owned.reduce((sum, item) => sum + item.rssKiB, 0) > 1024 * 1024) {
       log('budget-failure.private.jsonl', { processes: owned });
@@ -602,7 +702,7 @@ export default module.exports;`;
   sample();
   const address = server.httpServer.address();
   fs.writeFileSync(path.join(output, 'server.private.json'), JSON.stringify({
-    url: `http://127.0.0.1:${address.port}/`, commit: reviewedCommit,
+    url: `http://127.0.0.1:${address.port}/`, commit: applicationCommit,
     pid: process.pid, processBinding: binding, originalEntry: '/src/main.ts',
     configFile: false, optimizeDepsDisabled: true, source, inputManifest: manifest,
   }, null, 2), { mode: 0o600 });
@@ -614,14 +714,17 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     output: { type: 'string' }, credentials: { type: 'string' },
     'source-export': { type: 'string' },
     serve: { type: 'boolean' }, manifest: { type: 'string' }, port: { type: 'string' },
+    'application-commit': { type: 'string' },
   } });
   assert.ok(values.output && (values.serve ? values.manifest && values['source-export'] : values.credentials),
     'Use a fresh --output with credentials for preflight or --serve --manifest --source-export');
   const task = values.serve ? serveNativeSource({ output: path.resolve(values.output),
     sourceExport: path.resolve(values['source-export']), manifest: path.resolve(values.manifest),
-    port: values.port === undefined ? 0 : Number(values.port) })
+    port: values.port === undefined ? 0 : Number(values.port),
+    applicationCommit: values['application-commit'] || reviewedCommit })
     : preflight({ output: path.resolve(values.output), credentials: path.resolve(values.credentials),
-    sourceExport: values['source-export'] ? path.resolve(values['source-export']) : undefined })
+    sourceExport: values['source-export'] ? path.resolve(values['source-export']) : undefined,
+    applicationCommit: values['application-commit'] || reviewedCommit })
       .then(report => { process.exitCode = report.blockers.length ? 2 : 0; });
   task.catch(error => {
       console.error(JSON.stringify({ status: 'PREFLIGHT_FAILED', error: error.name,

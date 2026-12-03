@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { apiPrefix, assertBootstrapRequest, inspectSystemExports,
   observeBootstrap, parserInputLimit, reviewedCommit, rewriteNativeImports,
-  allowedSourceRequest, allowedSourceQuery } from '../native-locale-browser-20261202.mjs';
+  allowedSourceRequest, allowedSourceQuery, validatePrivateOutput,
+  verifyReviewedSourceManifest, selectProcessDescendants,
+  validateApplicationCommit } from '../native-locale-browser-20261202.mjs';
 
 test('preflight pins the reviewed application commit and only exact normal bootstrap routes', () => {
   assert.equal(reviewedCommit, 'c602a27f60268bfd805346b8279ab117a2c37bb6');
@@ -22,6 +28,16 @@ test('preflight pins the reviewed application commit and only exact normal boots
     ['POST', `${apiPrefix}/v7/login`, { loginname: 'a', password: 'b', orgid: 'forged' }],
     ['GET', `${apiPrefix}/appdata`, {}],
   ]) assert.throws(() => assertBootstrapRequest(method, pathname, body));
+});
+
+test('application selection preserves the default and accepts only an explicitly supplied immutable commit', () => {
+  assert.equal(validateApplicationCommit(), reviewedCommit);
+  const candidate = 'a'.repeat(40);
+  assert.equal(validateApplicationCommit(candidate, value => value), candidate);
+  for (const value of ['HEAD', 'main', 'c602a27f', `${candidate}^`, 'A'.repeat(40), '']) {
+    assert.throws(() => validateApplicationCommit(value, resolved => resolved));
+  }
+  assert.throws(() => validateApplicationCommit(candidate, () => 'b'.repeat(40)));
 });
 
 test('SystemJS export inspection preserves exact static names and ignores shadowed callback names', () => {
@@ -147,4 +163,70 @@ test('dictionary queries retain the exact reviewed native product scope and fixe
   assert.equal(allowedSourceQuery('GET', pathname, `${search}&srforgid=forged`, reviewed), false);
   assert.equal(allowedSourceQuery('GET', pathname, search.replace('10000', '10001'), reviewed), false);
   assert.equal(allowedSourceQuery('GET', pathname, search, []), false);
+});
+
+test('serve output requires a fresh directory beneath an owned private artifact parent', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'plm-native-output-'));
+  try {
+    const parent = path.join(directory, 'task');
+    fs.mkdirSync(parent, { mode: 0o700 });
+    assert.equal(validatePrivateOutput(path.join(parent, 'new'), directory),
+      path.join(parent, 'new'));
+    assert.throws(() => validatePrivateOutput(path.join(directory, 'new'), directory));
+    fs.chmodSync(parent, 0o755);
+    assert.throws(() => validatePrivateOutput(path.join(parent, 'new'), directory));
+    fs.chmodSync(parent, 0o700);
+    fs.mkdirSync(path.join(parent, 'existing'));
+    assert.throws(() => validatePrivateOutput(path.join(parent, 'existing'), directory));
+    fs.symlinkSync(os.tmpdir(), path.join(parent, 'outside'));
+    assert.throws(() => validatePrivateOutput(path.join(parent, 'outside', 'new'), directory));
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('serve manifest must match every reviewed Git blob and cannot omit or add source inputs', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'plm-native-manifest-'));
+  try {
+    fs.mkdirSync(path.join(directory, 'src'));
+    const source = Buffer.from('export const source = "中文";\n');
+    fs.writeFileSync(path.join(directory, 'src/main.ts'), source);
+    const gitOid = createHash('sha1').update(`blob ${source.length}\0`).update(source).digest('hex');
+    const sha256 = createHash('sha256').update(source).digest('hex');
+    const inputs = [{ path: 'src/main.ts', mode: '100644', gitOid, sha256, bytes: source.length }];
+    const reviewed = [{ path: 'src/main.ts', mode: '100644', gitOid }];
+    assert.doesNotThrow(() => verifyReviewedSourceManifest(directory, inputs, reviewed));
+    assert.throws(() => verifyReviewedSourceManifest(directory, [], reviewed));
+    assert.throws(() => verifyReviewedSourceManifest(directory, [...inputs, ...inputs], reviewed));
+    assert.throws(() => verifyReviewedSourceManifest(directory,
+      [{ ...inputs[0], gitOid: '0'.repeat(40) }], reviewed));
+    assert.throws(() => verifyReviewedSourceManifest(directory,
+      [{ ...inputs[0], mode: '100755' }], reviewed));
+    fs.chmodSync(path.join(directory, 'src/main.ts'), 0o700);
+    assert.throws(() => verifyReviewedSourceManifest(directory, inputs, reviewed));
+    fs.chmodSync(path.join(directory, 'src/main.ts'), 0o600);
+    assert.throws(() => verifyReviewedSourceManifest(directory,
+      [{ ...inputs[0], path: '../src/main.ts' }], reviewed));
+    fs.writeFileSync(path.join(directory, 'src/extra.ts'), 'unreviewed');
+    assert.throws(() => verifyReviewedSourceManifest(directory, inputs, reviewed));
+    fs.unlinkSync(path.join(directory, 'src/extra.ts'));
+    fs.writeFileSync(path.join(directory, 'src/main.ts'), 'modified');
+    assert.throws(() => verifyReviewedSourceManifest(directory, inputs, reviewed));
+    fs.unlinkSync(path.join(directory, 'src/main.ts'));
+    fs.symlinkSync(path.join(directory, 'missing'), path.join(directory, 'src/main.ts'));
+    assert.throws(() => verifyReviewedSourceManifest(directory, inputs, reviewed));
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('resource membership includes descendants in any PID order and retains bound reparented children', () => {
+  const root = { pid: 500, ppid: 1, startTicks: '100', executable: '/node' };
+  const child = { pid: 300, ppid: 500, startTicks: '101', executable: '/esbuild' };
+  const grandchild = { pid: 100, ppid: 300, startTicks: '102', executable: '/helper' };
+  const unrelated = { pid: 600, ppid: 1, startTicks: '103', executable: '/node' };
+  const images = [grandchild, child, unrelated, root];
+  assert.deepEqual(selectProcessDescendants(root, images).map(item => item.pid), [100, 300, 500]);
+  const reparented = { ...grandchild, ppid: 1 };
+  assert.deepEqual(selectProcessDescendants(root, [reparented, root], [grandchild])
+    .map(item => item.pid), [100, 500]);
+  assert.deepEqual(selectProcessDescendants(root, [{ ...reparented, startTicks: '104' }, root],
+    [grandchild]).map(item => item.pid), [500]);
+  assert.throws(() => selectProcessDescendants(root, [{ ...root, startTicks: '104' }]));
 });
