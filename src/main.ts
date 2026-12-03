@@ -9,6 +9,7 @@ import UserRegister from './user-register';
 import ComponentsRegister from './components';
 import { StaticAuthGuard } from './guard';
 import { userRoutes } from './router';
+import { createBootstrapLoadingLifecycle } from './runtime/bootstrap-loading-lifecycle';
 import '@/publish/sys.css';
 import './runtime/router-shell.css';
 import './runtime/list-toolbar.css';
@@ -56,7 +57,9 @@ async function bootstrap(): Promise<void> {
     System.set(routerUrl, VueRouter);
   }
   let authGuard: StaticAuthGuard | undefined;
-  await runApp([VueTextFormat, gridLayout, ComponentsRegister, UserRegister], {
+  const loadingLifecycle = createBootstrapLoadingLifecycle();
+  await runApp([VueTextFormat, gridLayout, ComponentsRegister, UserRegister,
+    loadingLifecycle.plugin], {
     getAuthGuard: () => {
       authGuard = new StaticAuthGuard();
       return authGuard;
@@ -65,6 +68,7 @@ async function bootstrap(): Promise<void> {
       authGuard?.getLoginRedirect(returnUrl),
     userRoutes,
   });
+  await loadingLifecycle.ready();
 }
 
 bootstrap().catch(error => {
