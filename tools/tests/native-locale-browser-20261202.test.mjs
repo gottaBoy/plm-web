@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import vm from 'node:vm';
 import { apiPrefix, assertBootstrapRequest, inspectSystemExports,
-  observeBootstrap, parserInputLimit, reviewedCommit } from '../native-locale-browser-20261202.mjs';
+  observeBootstrap, parserInputLimit, reviewedCommit, rewriteNativeImports,
+  allowedSourceRequest, allowedSourceQuery } from '../native-locale-browser-20261202.mjs';
 
 test('preflight pins the reviewed application commit and only exact normal bootstrap routes', () => {
   assert.equal(reviewedCommit, 'c602a27f60268bfd805346b8279ab117a2c37bb6');
@@ -97,4 +99,52 @@ test('empty, mismatched or failed native bootstrap stops without identity fallba
     assert.equal(report.normalUiLogin, false);
     assert.equal(report.tokenPersisted, false);
   }
+});
+
+test('source compatibility imports use actual namespaces and reject missing native exports', async () => {
+  const nativeFunction = () => 'native';
+  const namespace = { nativeFunction, default: { native: true } };
+  const rewritten = await rewriteNativeImports(`
+import nativeDefault, { nativeFunction as alias } from 'native-runtime';
+import * as nativeNamespace from 'native-runtime';
+const lazy = await import('native-runtime');
+globalThis.result = [nativeDefault, alias, nativeNamespace, lazy];`,
+  new Set(['native-runtime']));
+  const context = { System: { import: async name => {
+    assert.equal(name, 'native-runtime');
+    return namespace;
+  } } };
+  await vm.runInNewContext(`(async () => { ${rewritten} })()`, context);
+  assert.equal(context.result[0], namespace.default);
+  assert.equal(context.result[1], nativeFunction);
+  assert.equal(context.result[2], namespace);
+  assert.equal(context.result[3], namespace);
+  const missing = await rewriteNativeImports("import { invented } from 'native-runtime';",
+    new Set(['native-runtime']));
+  await assert.rejects(vm.runInNewContext(`(async () => { ${missing} })()`, context),
+    /missing export invented/);
+});
+
+test('only explicitly reviewed fetches can cross the source server boundary', () => {
+  const reads = [{ method: 'POST', pathname: `${apiPrefix}/products/owned/customers/fetch_normal` },
+    { method: 'POST', pathname: `${apiPrefix}/customers/save` }];
+  assert.equal(allowedSourceRequest('POST', reads[0].pathname, { page: 0, size: 20 }, reads), true);
+  for (const [method, pathname, body] of [
+    ['POST', `${apiPrefix}/customers/save`, {}],
+    ['POST', `${apiPrefix}/products/foreign/customers/fetch_normal`, {}],
+    ['GET', `${apiPrefix}/customers/fetch_normal`],
+    ['POST', `${apiPrefix}/products/owned/customers/fetch_normal`, []],
+    ['POST', `${apiPrefix}/products/owned/../customers/fetch_normal`, {}],
+  ]) assert.equal(allowedSourceRequest(method, pathname, body, reads), false);
+});
+
+test('dictionary queries retain the exact reviewed native product scope and fixed size', () => {
+  const pathname = `${apiPrefix}/dictionaries/codelist/SysOperator`;
+  const search = `?product=${'a'.repeat(32)}&size=10000`;
+  const reviewed = [{ method: 'GET', pathname, search }];
+  assert.equal(allowedSourceQuery('GET', pathname, search, reviewed), true);
+  assert.equal(allowedSourceQuery('POST', pathname, search, reviewed), false);
+  assert.equal(allowedSourceQuery('GET', pathname, `${search}&srforgid=forged`, reviewed), false);
+  assert.equal(allowedSourceQuery('GET', pathname, search.replace('10000', '10001'), reviewed), false);
+  assert.equal(allowedSourceQuery('GET', pathname, search, []), false);
 });

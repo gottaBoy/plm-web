@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { createRequire } from 'node:module';
+import { request as httpRequest } from 'node:http';
 import ts from 'typescript';
 
 export const reviewedCommit = 'c602a27f60268bfd805346b8279ab117a2c37bb6';
@@ -295,16 +297,333 @@ export async function preflight({ output, credentials, sourceExport }) {
   return report;
 }
 
+const viteRequire = createRequire(createRequire(import.meta.url).resolve('vite'));
+
+export async function rewriteNativeImports(source, modules) {
+  const lexer = viteRequire('es-module-lexer');
+  await lexer.init;
+  const [imports] = lexer.parse(source);
+  const replacements = [];
+  let serial = 0;
+  for (const entry of imports) {
+    if (!entry.n || !modules.has(entry.n)) continue;
+    if (entry.d >= 0) {
+      replacements.push({ start: entry.ss, end: entry.se,
+        text: `globalThis.System.import(${JSON.stringify(entry.n)})` });
+      continue;
+    }
+    const statement = ts.createSourceFile('import.js', source.slice(entry.ss, entry.se),
+      ts.ScriptTarget.Latest, false).statements[0];
+    assert.ok(ts.isImportDeclaration(statement), 'Native runtime re-exports require explicit review');
+    const binding = statement.importClause;
+    const variable = `__native_runtime_${serial++}`;
+    const required = [];
+    const declarations = [];
+    if (binding?.name) {
+      required.push('default');
+      declarations.push(`const ${binding.name.text} = ${variable}.default;`);
+    }
+    if (binding?.namedBindings) {
+      if (ts.isNamespaceImport(binding.namedBindings)) {
+        declarations.push(`const ${binding.namedBindings.name.text} = ${variable};`);
+      } else {
+        for (const specifier of binding.namedBindings.elements) {
+          const name = (specifier.propertyName || specifier.name).text;
+          required.push(name);
+          declarations.push(`const ${specifier.name.text} = ${variable}[${JSON.stringify(name)}];`);
+        }
+      }
+    }
+    replacements.push({ start: entry.ss, end: entry.se, text: [
+      `const ${variable} = await globalThis.System.import(${JSON.stringify(entry.n)});`,
+      `for (const key of ${JSON.stringify(required)}) {`,
+      `if (!Object.prototype.hasOwnProperty.call(${variable}, key)) throw new Error(` +
+        `${JSON.stringify(`Native module ${entry.n} is missing export `)} + key);`,
+      '}',
+      ...declarations,
+    ].join('\n') });
+  }
+  let result = source;
+  for (const change of replacements.sort((a, b) => b.start - a.start)) {
+    result = result.slice(0, change.start) + change.text + result.slice(change.end);
+  }
+  return result;
+}
+
+export function allowedSourceRequest(method, pathname, body, reviewed = []) {
+  try {
+    if (!pathname.startsWith(`${apiPrefix}/`) || /[%\\?#\s]/.test(pathname) ||
+      pathname.split('/').some(part => part === '.' || part === '..')) return false;
+    assertBootstrapRequest(method, pathname, body);
+    return true;
+  } catch {
+    return reviewed.some(item => item.method === method && item.pathname === pathname &&
+      ['GET', 'POST'].includes(method) &&
+      (method === 'GET' || /\/fetch_[a-z0-9_]+$/.test(pathname))) &&
+      (method !== 'POST' || body && typeof body === 'object' && !Array.isArray(body));
+  }
+}
+
+export function allowedSourceQuery(method, pathname, search, reviewed = []) {
+  const query = new URLSearchParams(search);
+  const keys = [...query.keys()].sort().join(',');
+  return method === 'GET' && search.startsWith('?') && reviewed.some(item =>
+    item.method === method && item.pathname === pathname && item.search === search &&
+    /^[a-f0-9]{32}$/.test(query.get('product') || '') &&
+    (pathname === `${apiPrefix}/dictionaries/codelist/SysOperator` &&
+      keys === 'product,size' && query.get('size') === '10000' ||
+      pathname === `${apiPrefix}/appdata` && keys === 'product'));
+}
+
+function processImage(pid) {
+  const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+  const values = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+  const status = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
+  return { pid, ppid: Number(values[1]), startTicks: values[19],
+    executable: fs.readlinkSync(`/proc/${pid}/exe`),
+    rssKiB: Number(status.match(/^VmRSS:\s+(\d+)/m)?.[1] || 0),
+    hwmKiB: Number(status.match(/^VmHWM:\s+(\d+)/m)?.[1] || 0) };
+}
+
+export async function serveNativeSource({ output, sourceExport, manifest, port = 0 }) {
+  assert.ok(output && sourceExport && manifest);
+  const source = fs.realpathSync(sourceExport);
+  assert.ok(source.startsWith(`${workspace}/.artifacts/`));
+  assert.ok(!fs.existsSync(output), 'A new source-server evidence directory is required');
+  fs.mkdirSync(output, { mode: 0o700 });
+  const log = (name, value) => fs.appendFileSync(path.join(output, name),
+    `${JSON.stringify({ at: new Date().toISOString(), ...value })}\n`, { mode: 0o600 });
+  const inputs = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+  assert.equal(inputs.find(item => item.path === 'src/locale/model-locale.ts')?.sha256,
+    'b11d78731a45b62f7b0705e5d9557f0b2b0d261c7daa0cce91b84a534cb0ac7b');
+  for (const input of inputs) {
+    assert.equal(digest(fs.readFileSync(path.join(source, input.path))), input.sha256,
+      `Committed source drift: ${input.path}`);
+  }
+  const map = JSON.parse(fs.readFileSync(path.join(source, 'public/extras/json/system-import.json')));
+  const moduleNames = new Set(Object.keys(map.imports));
+  const assetRoots = Object.fromEntries(['core', 'runtime', 'model-helper', 'vue3-util',
+    'vue3-components', 'web-theme', 'devtool'].map(name =>
+    [name, fs.realpathSync(path.join(project, 'node_modules/@ibiz-template', name, 'dist'))]));
+  const assetTypes = { '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
+    '.svg': 'image/svg+xml', '.png': 'image/png', '.woff': 'font/woff', '.woff2': 'font/woff2' };
+  const binding = processImage(process.pid);
+  fs.writeFileSync(path.join(output, 'process-binding.private.json'), JSON.stringify(binding),
+    { mode: 0o600 });
+  const sample = () => {
+    const owned = [processImage(process.pid)];
+    const ids = new Set([process.pid]);
+    for (const name of fs.readdirSync('/proc').filter(name => /^\d+$/.test(name))) {
+      try {
+        const item = processImage(Number(name));
+        if (ids.has(item.ppid)) { ids.add(item.pid); owned.push(item); }
+      } catch {}
+    }
+    log('resources.private.jsonl', { processes: owned,
+      aggregateRssKiB: owned.reduce((sum, item) => sum + item.rssKiB, 0) });
+    if (owned.some(item => item.rssKiB > 512 * 1024) ||
+      owned.reduce((sum, item) => sum + item.rssKiB, 0) > 1024 * 1024) {
+      log('budget-failure.private.jsonl', { processes: owned });
+      void close('RESOURCE_BUDGET_EXCEEDED');
+    }
+  };
+  process.env.NODE_ENV = 'production';
+  const { createServer } = await import('vite');
+  const { default: vue } = await import('@vitejs/plugin-vue');
+  const { default: vueJsx } = await import('@vitejs/plugin-vue-jsx');
+  const mime = filename => assetTypes[path.extname(filename)] || 'application/octet-stream';
+  const localRequire = createRequire(path.join(project, 'package.json'));
+  const aliases = {
+    '@': path.join(source, 'src'),
+    '@ibiz/rt-model-api': path.join(project, 'node_modules/@ibiz/rt-model-api/es/index.mjs'),
+    'vue-text-format': path.join(project, 'node_modules/vue-text-format/src/main.js'),
+    'element-plus/dist/locale/en.mjs': path.join(project, 'node_modules/element-plus/dist/locale/en.mjs'),
+    'element-plus/dist/locale/zh-cn.mjs': path.join(project, 'node_modules/element-plus/dist/locale/zh-cn.mjs'),
+  };
+  const dayjsLocale = fs.realpathSync(localRequire.resolve('dayjs/locale/zh-cn'));
+  const observer = `addEventListener('error', e => console.error('[native-observer:error]', e.message));
+addEventListener('unhandledrejection', e => console.error('[native-observer:unhandled]', String(e.reason)));`;
+  const server = await createServer({
+    configFile: false, root: source, publicDir: path.join(source, 'public'),
+    cacheDir: path.join(output, 'vite-cache'), base: '/', clearScreen: false,
+    optimizeDeps: { disabled: true, noDiscovery: true, include: [] },
+    resolve: { alias: aliases },
+    css: { preprocessorOptions: { scss: {
+      additionalData: `@import "${path.join(project, 'node_modules/@ibiz-template/theme/style/global.scss')}";`,
+    } } },
+    server: {
+      host: '127.0.0.1', port, strictPort: true, hmr: false,
+      watch: { ignored: ['**/*'] },
+      fs: { strict: true, allow: [source, path.join(project, 'node_modules'),
+        ...Object.values(assetRoots), fs.realpathSync(path.join(project, 'node_modules/@ibiz/rt-model-api')),
+        fs.realpathSync(path.join(project, 'node_modules/element-plus')),
+        fs.realpathSync(path.join(project, 'node_modules/vue-text-format'))] },
+    },
+    plugins: [
+      {
+        name: 'native-source-boundaries',
+        configureServer(instance) {
+          instance.middlewares.use(async (req, res, next) => {
+            const raw = req.url || '/';
+            const url = new URL(raw, 'http://native.invalid');
+            const respond = (status, body, type = 'application/json') => {
+              res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+              res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
+            };
+            res.setHeader('Content-Security-Policy',
+              "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; " +
+              "style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:");
+            res.once('finish', () => log('requests.private.jsonl', {
+              method: req.method, path: url.pathname, status: res.statusCode }));
+            if (raw.split('?')[0] !== url.pathname || /[%\\]/.test(url.pathname)) {
+              respond(403, { code: 'NATIVE_SOURCE_PATH_DENIED' }); return;
+            }
+            if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ibizutil/')) {
+              const chunks = [];
+              let size = 0;
+              for await (const chunk of req) {
+                size += chunk.length;
+                if (size > 65536) { respond(413, { code: 'NATIVE_BODY_LIMIT' }); return; }
+                chunks.push(chunk);
+              }
+              const bytes = Buffer.concat(chunks);
+              let body;
+              try { body = bytes.length ? JSON.parse(bytes) : undefined; } catch {}
+              const readsFile = path.join(output, 'reviewed-reads.private.json');
+              const reviewed = fs.existsSync(readsFile) ? JSON.parse(fs.readFileSync(readsFile)) : [];
+              if (url.search
+                ? !allowedSourceQuery(req.method, url.pathname, url.search, reviewed)
+                : !allowedSourceRequest(req.method, url.pathname, body, reviewed)) {
+                log('denied.private.jsonl', { method: req.method, path: url.pathname,
+                  queryKeys: [...url.searchParams.keys()], bodyKeys: Object.keys(body || {}) });
+                respond(403, { code: 'NATIVE_READ_ONLY_UNREVIEWED' }); return;
+              }
+              const headers = { ...req.headers, host: '127.0.0.1:30250' };
+              for (const key of ['connection', 'upgrade', 'transfer-encoding']) delete headers[key];
+              const outgoing = httpRequest(`http://127.0.0.1:30250${url.pathname}${url.search}`, {
+                method: req.method, headers, timeout: 15000,
+              }, incoming => {
+                const parts = [];
+                incoming.on('data', chunk => parts.push(chunk));
+                incoming.on('end', () => {
+                  const result = Buffer.concat(parts);
+                  const responseHeaders = { ...incoming.headers, 'cache-control': 'no-store' };
+                  delete responseHeaders['transfer-encoding'];
+                  delete responseHeaders.connection;
+                  log('business-responses.private.jsonl', { method: req.method,
+                    path: url.pathname, status: incoming.statusCode, bytes: result.length,
+                    sha256: digest(result), identityHeadersInjected: false });
+                  if (!url.pathname.endsWith('/v7/login')) {
+                    const filename = `response-${Date.now()}-${digest(url.pathname).slice(0, 8)}.private.json`;
+                    fs.writeFileSync(path.join(output, filename), result, { mode: 0o600 });
+                  }
+                  res.writeHead(incoming.statusCode, responseHeaders);
+                  res.end(result);
+                });
+              });
+              outgoing.on('timeout', () => outgoing.destroy());
+              outgoing.on('error', () => respond(502, { code: 'NATIVE_UPSTREAM_FAILURE' }));
+              outgoing.end(bytes); return;
+            }
+            if (!['GET', 'HEAD'].includes(req.method)) {
+              respond(405, { code: 'NATIVE_STATIC_READ_ONLY' }); return;
+            }
+            if (url.pathname === '/__native/observe.js') {
+              respond(200, observer, 'text/javascript'); return;
+            }
+            const native = /^\/extras\/js\/@ibiz-template\/([^/]+)\/(.+)$/.exec(url.pathname);
+            if (native && assetRoots[native[1]]) {
+              const filename = path.resolve(assetRoots[native[1]], native[2]);
+              if (!filename.startsWith(`${assetRoots[native[1]]}/`) || !fs.existsSync(filename)) {
+                respond(404, { code: 'NATIVE_ASSET_MISSING' }); return;
+              }
+              const bytes = fs.readFileSync(filename);
+              log('served-assets.private.jsonl', { path: url.pathname,
+                source: filename, bytes: bytes.length, sha256: digest(bytes) });
+              respond(200, bytes, mime(filename)); return;
+            }
+            next();
+          });
+        },
+        resolveId(id) {
+          if (id === 'dayjs/locale/zh-cn') return '\0native-dayjs-locale';
+        },
+        load(id) {
+          if (id !== '\0native-dayjs-locale') return;
+          const original = fs.readFileSync(dayjsLocale, 'utf8');
+          log('served-assets.private.jsonl', { path: 'native-dayjs-locale', source: dayjsLocale,
+            sha256: digest(original), bytes: Buffer.byteLength(original) });
+          return `const nativeDayjs = await globalThis.System.import('dayjs');
+const module = { exports: {} };
+const require = name => { if (name !== 'dayjs') throw new Error('Unexpected locale dependency');
+return nativeDayjs.default; };
+(function(module,exports,require) { ${original}\n})(module,module.exports,require);
+export default module.exports;`;
+        },
+        transformIndexHtml(html) {
+          const styles = Object.values(map.styles).flat().map(value =>
+            ({ tag: 'link', attrs: { rel: 'stylesheet', href: value.replace('../', '/extras/') },
+              injectTo: 'head' }));
+          return { html, tags: [...styles, { tag: 'script',
+            attrs: { src: '/__native/observe.js' }, injectTo: 'head-prepend' }] };
+        },
+      },
+      vue({ template: { compilerOptions: { isCustomElement: tag => tag.startsWith('ion-') } } }),
+      vueJsx({ isCustomElement: tag => tag.startsWith('ion-') }),
+      {
+        name: 'native-system-import-identity', enforce: 'post',
+        async transform(code, id) {
+          if (!/\.(?:[cm]?[jt]sx?|vue)(?:\?|$)/.test(id) || /(?:type=style|\.css)/.test(id)) return;
+          const result = await rewriteNativeImports(code, moduleNames);
+          if (id.startsWith(source)) {
+            log('served-source.private.jsonl', { path: path.relative(source, id.split('?')[0]),
+              inputSha256: fs.existsSync(id.split('?')[0])
+                ? digest(fs.readFileSync(id.split('?')[0])) : null,
+              transformedSha256: digest(result), bytes: Buffer.byteLength(result) });
+          }
+          return { code: result, map: null };
+        },
+      },
+    ],
+  });
+  let closing = false;
+  const close = async reason => {
+    if (closing) return;
+    closing = true;
+    clearInterval(timer);
+    log('shutdown.private.jsonl', { reason, finalProcessImage: processImage(process.pid) });
+    await server.close();
+    process.exit(reason === 'RESOURCE_BUDGET_EXCEEDED' ? 3 : 0);
+  };
+  const timer = setInterval(sample, 500);
+  process.on('SIGTERM', () => void close('SIGTERM'));
+  process.on('SIGINT', () => void close('SIGINT'));
+  await server.listen();
+  sample();
+  const address = server.httpServer.address();
+  fs.writeFileSync(path.join(output, 'server.private.json'), JSON.stringify({
+    url: `http://127.0.0.1:${address.port}/`, commit: reviewedCommit,
+    pid: process.pid, processBinding: binding, originalEntry: '/src/main.ts',
+    configFile: false, optimizeDepsDisabled: true, source, inputManifest: manifest,
+  }, null, 2), { mode: 0o600 });
+  console.log(JSON.stringify({ url: `http://127.0.0.1:${address.port}/`, pid: process.pid }));
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { values } = parseArgs({ options: {
     output: { type: 'string' }, credentials: { type: 'string' },
     'source-export': { type: 'string' },
+    serve: { type: 'boolean' }, manifest: { type: 'string' }, port: { type: 'string' },
   } });
-  assert.ok(values.output && values.credentials, 'Use --output <fresh private path> --credentials <private file>');
-  preflight({ output: path.resolve(values.output), credentials: path.resolve(values.credentials),
+  assert.ok(values.output && (values.serve ? values.manifest && values['source-export'] : values.credentials),
+    'Use a fresh --output with credentials for preflight or --serve --manifest --source-export');
+  const task = values.serve ? serveNativeSource({ output: path.resolve(values.output),
+    sourceExport: path.resolve(values['source-export']), manifest: path.resolve(values.manifest),
+    port: values.port === undefined ? 0 : Number(values.port) })
+    : preflight({ output: path.resolve(values.output), credentials: path.resolve(values.credentials),
     sourceExport: values['source-export'] ? path.resolve(values['source-export']) : undefined })
-    .then(report => { process.exitCode = report.blockers.length ? 2 : 0; })
-    .catch(error => {
+      .then(report => { process.exitCode = report.blockers.length ? 2 : 0; });
+  task.catch(error => {
       console.error(JSON.stringify({ status: 'PREFLIGHT_FAILED', error: error.name,
         detailSha256: digest(error.message), sourceServerLaunched: false }));
       process.exitCode = 1;
