@@ -2506,7 +2506,7 @@ export default {
       name: 'FILTERUPDATE',
       id: 'filterupdate',
     },
-  ],
+   {"codeName":"initialize_addon_settings","methodType":"DEACTION","appDEMethodInput":{"appDEMethodDTOId":"product_dto","type":"DTO","id":"input"},"appDEMethodReturn":{"type":"VOID","id":"result"},"requestMethod":"POST","requestParamType":"ENTITY","requestPath":"/initialize_addon_settings","needResourceKey":true,"actionMode":"CUSTOM","actionType":"REMOTE","dataSetType":"REMOTE","id":"initialize_addon_settings"}, ],
   appDEUIActions: [
     {
       actionLevel: 100,
@@ -3121,7 +3121,7 @@ export default {
       name: '产品关联项目',
       id: 'relation_project@product',
     },
-  ],
+   {"actionLevel":100,"actionTarget":"NONE","buttonStyle":"DEFAULT","caption":"初始化组件设置","codeName":"initialize_addon_settings","dataAccessAction":"UPDATE","fullCodeName":"product_initialize_addon_settings","appDEMethodId":"initialize_addon_settings","deopprivId":"update","frontProcessType":"OTHER","uiactionMode":"FRONT","uiactionTag":"initialize_addon_settings","uiactionType":"DEUIACTION","scriptCode":"const productId = context.product;\nif (typeof productId !== 'string' || !productId || productId.trim() !== productId || productId.length > 100) {\n  throw new Error(ibiz.i18n.t('runtime.uiAction.dataPrimaryKey'));\n}\nconst callContext = context.clone();\nconst app = ibiz.hub.getApp(context.srfappid);\nconst result = await app.deService.exec(\n  'plmweb.product', 'initialize_addon_settings', callContext, { id: productId }, {},\n);\nif (result?.ok !== true) {\n  return { cancel: true };\n}\nreturn { nextContext: callContext };\n","confirmMsg":"从模板初始化当前产品的组件设置？已有设置将保留。","enableConfirm":true,"reloadData":true,"refreshMode":1,"showBusyIndicator":true,"noPrivDisplayMode":2,"tooltip":"初始化组件设置","appDataEntityId":"plmweb.product","name":"初始化组件设置","id":"initialize_addon_settings@product"}, ],
   appDEUILogics: [
     {
       codeName: 'after_new_product_re_project',

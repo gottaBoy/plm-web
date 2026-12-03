@@ -1806,5 +1806,7 @@
   "确认从此发布中移出？": "Remove this work item from this release?",
   "确认取消依赖?": "Remove this dependency?",
   "删除工作项会一起删除子工作项，确认删除工作项吗？": "Deleting this work item also deletes its child work items. Delete this work item?",
-  "已删除工作项": "Work item deleted"
+  "已删除工作项": "Work item deleted",
+  "初始化组件设置": "Initialize component settings",
+  "从模板初始化当前产品的组件设置？已有设置将保留。": "Initialize component settings for this product from templates? Existing settings will be preserved."
 }

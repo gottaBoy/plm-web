@@ -252,7 +252,7 @@ export default {
       name: 'captionbar',
       id: 'product_setting_grid_view_captionbar',
     },
-  ],
+   {"detoolbarItems":[{"actionLevel":100,"noPrivDisplayMode":2,"uiactionId":"initialize_addon_settings@product","uiactionTarget":"NONE","valid":true,"caption":"初始化组件设置","itemType":"DEUIACTION","sysImage":{"cssClass":"fa fa-cog","glyph":"xf013@FontAwesome"},"tooltip":"初始化组件设置","showCaption":true,"showIcon":true,"id":"initialize_addon_settings"}],"xdataControlName":"grid","codeName":"product_settings_initialization_toolbar","controlType":"TOOLBAR","logicName":"初始化组件设置","appDataEntityId":"plmweb.addon","controlParam":{"id":"toolbar"},"name":"toolbar","id":"toolbar"}, ],
   viewLayoutPanel: {
     layoutBodyOnly: true,
     useDefaultLayout: true,
