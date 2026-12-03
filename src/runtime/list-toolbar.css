@@ -3,7 +3,8 @@
       .ibiz-view--product_all_grid_view,
       .ibiz-view--project_all_grid_view,
       .ibiz-view--library_all_grid_view,
-      .ibiz-view--space_all_grid_view
+      .ibiz-view--space_all_grid_view,
+      .ibiz-view--customer_all_grid_view
     )
     .ibiz-panel-view-header--view_header {
     height: auto;
@@ -15,7 +16,8 @@
       .ibiz-view--product_all_grid_view,
       .ibiz-view--project_all_grid_view,
       .ibiz-view--library_all_grid_view,
-      .ibiz-view--space_all_grid_view
+      .ibiz-view--space_all_grid_view,
+      .ibiz-view--customer_all_grid_view
     )
     .ibiz-panel-view-header--view_header
     > .ibiz-row {
@@ -28,7 +30,8 @@
       .ibiz-view--product_all_grid_view,
       .ibiz-view--project_all_grid_view,
       .ibiz-view--library_all_grid_view,
-      .ibiz-view--space_all_grid_view
+      .ibiz-view--space_all_grid_view,
+      .ibiz-view--customer_all_grid_view
     )
     .ibiz-panel-view-header--view_header
     > .ibiz-row
@@ -42,7 +45,8 @@
       .ibiz-view--product_all_grid_view,
       .ibiz-view--project_all_grid_view,
       .ibiz-view--library_all_grid_view,
-      .ibiz-view--space_all_grid_view
+      .ibiz-view--space_all_grid_view,
+      .ibiz-view--customer_all_grid_view
     )
     .ibiz-panel-container--view_header_right
     > .ibiz-row {
@@ -56,7 +60,8 @@
       .ibiz-view--product_all_grid_view,
       .ibiz-view--project_all_grid_view,
       .ibiz-view--library_all_grid_view,
-      .ibiz-view--space_all_grid_view
+      .ibiz-view--space_all_grid_view,
+      .ibiz-view--customer_all_grid_view
     )
     .ibiz-panel-container--view_header_right
     > .ibiz-row
@@ -70,7 +75,8 @@
       .ibiz-view--product_all_grid_view,
       .ibiz-view--project_all_grid_view,
       .ibiz-view--library_all_grid_view,
-      .ibiz-view--space_all_grid_view
+      .ibiz-view--space_all_grid_view,
+      .ibiz-view--customer_all_grid_view
     )
     .ibiz-panel-container--view_toolbar
     > .ibiz-row {
@@ -82,9 +88,64 @@
       .ibiz-view--product_all_grid_view,
       .ibiz-view--project_all_grid_view,
       .ibiz-view--library_all_grid_view,
-      .ibiz-view--space_all_grid_view
+      .ibiz-view--space_all_grid_view,
+      .ibiz-view--customer_all_grid_view
     )
     .ibiz-control-toolbar__item {
     flex-shrink: 0;
+  }
+
+  .ibiz-view--customer_all_grid_view .ibiz-panel-container--view_toolbar > .ibiz-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .ibiz-view--customer_all_grid_view
+    .ibiz-panel-container--view_toolbar > .ibiz-row > .ibiz-col {
+    flex: 1 0 100%;
+    width: 100%;
+    min-width: 0;
+    height: auto;
+  }
+
+  .ibiz-view--customer_all_grid_view
+    .ibiz-control-captionbar-caption__content {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    white-space: normal;
+  }
+
+  .ibiz-view--customer_all_grid_view .ibiz-control-searchbar {
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    height: auto;
+  }
+
+  .ibiz-view--customer_all_grid_view .ibiz-control-searchbar-quick-search {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+    margin-left: 0;
+  }
+
+  .ibiz-view--customer_all_grid_view .ibiz-control-toolbar {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .ibiz-view--customer_all_grid_view .ibiz-control-toolbar__item {
+    overflow: visible;
+  }
+
+  .ibiz-view--customer_all_grid_view
+    :is(
+      .ibiz-control-searchbar-quick-search .el-input__wrapper,
+      .ibiz-control-searchbar-filter,
+      .ibiz-control-toolbar .el-button,
+      .ibiz-control-toolbar .el-sub-menu__title
+    ) {
+    min-height: 44px;
   }
 }
