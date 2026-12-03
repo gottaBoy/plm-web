@@ -39,6 +39,62 @@ const englishDateFormats = new Map([
   ['YYYY年MM月DD日 HH时mm分ss秒', 'YYYY-MM-DD HH:mm:ss'],
 ]);
 
+const englishUnitNames = new Map([
+  ['人', '\u00a0people'],
+  ['天', '\u00a0days'],
+]);
+
+type UnitSchema = 'VIEW' | 'CONTROL' | 'FORMDETAIL' | 'COLUMN' | 'GRIDEDIT' | 'TREENODE';
+
+function localizeDeclaredUnitNames(model: unknown, language: string): void {
+  if (normalizePlmLanguage(language) !== 'en') return;
+  if (Array.isArray(model)) {
+    model.forEach(item => localizeDeclaredUnitNames(item, language));
+    return;
+  }
+  // Only model-owned collections declare units; record/default/parameter data is opaque.
+  const visit = (value: unknown, schema: UnitSchema): void => {
+    if (Array.isArray(value)) {
+      value.forEach(item => visit(item, schema));
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    const item = value as Record<string, unknown>;
+    const editor = item.editor as Record<string, unknown> | undefined;
+    const displayField =
+      schema === 'FORMDETAIL' && item.detailType === 'FORMITEM' ||
+      schema === 'COLUMN' && item.columnType === 'DEFGRIDCOLUMN' ||
+      schema === 'GRIDEDIT' && typeof editor?.editorType === 'string' &&
+        editor.editorType.length > 0;
+    if (
+      displayField && item.enableUnitName === true &&
+      typeof item.appDEFieldId === 'string' && item.appDEFieldId.trim().length > 0 &&
+      typeof item.unitName === 'string'
+    ) {
+      item.unitName = englishUnitNames.get(item.unitName) || item.unitName;
+    }
+    if (schema === 'VIEW' &&
+      (typeof item.viewType === 'string' || item.controlType === 'VIEWLAYOUTPANEL')) {
+      visit(item.viewLayoutPanel, 'VIEW');
+      visit(item.controls, 'CONTROL');
+    } else if (schema === 'CONTROL') {
+      if (item.controlType === 'VIEWLAYOUTPANEL') visit(item.controls, 'CONTROL');
+      if (item.controlType === 'FORM') visit(item.deformPages, 'FORMDETAIL');
+      if (['GRID', 'TREEGRID'].includes(item.controlType as string)) {
+        visit(item.degridColumns, 'COLUMN');
+        visit(item.degridEditItems, 'GRIDEDIT');
+      }
+      if (item.controlType === 'GANTT') visit(item.detreeNodes, 'TREENODE');
+    } else if (schema === 'FORMDETAIL') {
+      visit(item.deformDetails, 'FORMDETAIL');
+    } else if (schema === 'TREENODE') {
+      visit(item.detreeNodeColumns, 'COLUMN');
+    }
+  };
+  const root = model as Record<string, unknown> | null;
+  visit(model, root?.controlType ? 'CONTROL' : 'VIEW');
+}
+
 export function normalizePlmLanguage(
   language: string | null | undefined,
 ): PlmLanguage {
@@ -116,10 +172,9 @@ function localizeStaticSvg(content: string, language: string): string {
     : content;
 }
 
-/** Translate declared UI metadata, never identifiers, scripts or business records. */
-export function localizePlmModel<T>(model: T, language: string): T {
+function localizeModelMetadata<T>(model: T, language: string): T {
   if (Array.isArray(model)) {
-    return model.map(item => localizePlmModel(item, language)) as T;
+    return model.map(item => localizeModelMetadata(item, language)) as T;
   }
   if (!model || typeof model !== 'object') return model;
   const result: Record<string, unknown> = {};
@@ -140,7 +195,7 @@ export function localizePlmModel<T>(model: T, language: string): T {
       translated = localizeStaticSvg(value, language);
     } else if (key === 'appDEFields' && Array.isArray(value)) {
       translated = value.map(field => {
-        const localized = localizePlmModel(field, language);
+        const localized = localizeModelMetadata(field, language);
         if (field && typeof field.logicName === 'string') {
           localized.logicName = translatePlmLabel(field.logicName, language);
         }
@@ -151,7 +206,7 @@ export function localizePlmModel<T>(model: T, language: string): T {
       value && typeof value === 'object' && !Array.isArray(value) &&
       rawItem.editorStyle === 'MANAGE' && rawItem.sysPFPluginId === 'manage'
     ) {
-      const params = localizePlmModel(value, language) as Record<string, unknown>;
+      const params = localizeModelMetadata(value, language) as Record<string, unknown>;
       for (const label of ['toplabel', 'lastlabel']) {
         const labelValue = params[label];
         if (typeof labelValue === 'string') {
@@ -160,7 +215,7 @@ export function localizePlmModel<T>(model: T, language: string): T {
       }
       translated = params;
     } else if (typeof value === 'object') {
-      translated = localizePlmModel(value, language);
+      translated = localizeModelMetadata(value, language);
     }
     Object.defineProperty(result, key, {
       value: translated,
@@ -170,6 +225,13 @@ export function localizePlmModel<T>(model: T, language: string): T {
     });
   });
   return result as T;
+}
+
+/** Translate declared UI metadata, never identifiers, scripts or business records. */
+export function localizePlmModel<T>(model: T, language: string): T {
+  const result = localizeModelMetadata(model, language);
+  localizeDeclaredUnitNames(result, language);
+  return result;
 }
 
 export function languagePanelItem(login = false): IData {
