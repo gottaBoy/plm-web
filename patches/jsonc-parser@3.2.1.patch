@@ -1,0 +1,32 @@
+diff --git a/lib/esm/impl/scanner.js b/lib/esm/impl/scanner.js
+--- a/lib/esm/impl/scanner.js
++++ b/lib/esm/impl/scanner.js
+@@ -176,11 +176,11 @@
+         let code = text.charCodeAt(pos);
+         // trivia: whitespace
+         if (isWhiteSpace(code)) {
+             do {
+                 pos++;
+-                value += String.fromCharCode(code);
+                 code = text.charCodeAt(pos);
+             } while (isWhiteSpace(code));
++            value = text.substring(tokenOffset, pos);
+             return token = 15 /* SyntaxKind.Trivia */;
+         }
+         // trivia: newlines
+diff --git a/lib/umd/impl/scanner.js b/lib/umd/impl/scanner.js
+--- a/lib/umd/impl/scanner.js
++++ b/lib/umd/impl/scanner.js
+@@ -187,11 +187,11 @@
+             let code = text.charCodeAt(pos);
+             // trivia: whitespace
+             if (isWhiteSpace(code)) {
+                 do {
+                     pos++;
+-                    value += String.fromCharCode(code);
+                     code = text.charCodeAt(pos);
+                 } while (isWhiteSpace(code));
++                value = text.substring(tokenOffset, pos);
+                 return token = 15 /* SyntaxKind.Trivia */;
+             }
+             // trivia: newlines

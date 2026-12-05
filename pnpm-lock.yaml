@@ -4,6 +4,11 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  jsonc-parser@3.2.1:
+    hash: nzzv73g6inn4fw4bpkbmhojhdu
+    path: patches/jsonc-parser@3.2.1.patch
+
 dependencies:
   '@antv/x6':
     specifier: ^2.18.1
@@ -77,6 +82,9 @@ dependencies:
   interactjs:
     specifier: ^1.10.20
     version: 1.10.26
+  jsonc-parser:
+    specifier: 3.2.1
+    version: 3.2.1(patch_hash=nzzv73g6inn4fw4bpkbmhojhdu)
   lodash-es:
     specifier: ^4.17.21
     version: 4.17.21
@@ -10230,6 +10238,11 @@ packages:
     engines: {node: '>=6'}
     hasBin: true
     dev: true
+
+  /jsonc-parser@3.2.1(patch_hash=nzzv73g6inn4fw4bpkbmhojhdu):
+    resolution: {integrity: sha512-AilxAyFOAcK5wA1+LeaySVBrHsGQvUFCDWXKpZjzaL0PqW+xfBOttn8GNtWKFWqneyMZj41MWF9Kl6iPWLwgOA==}
+    dev: false
+    patched: true
 
   /jsonfile@6.1.0:
     resolution: {integrity: sha512-5dgndWOriYSm5cnYaJNhalLNDKOqFwyDB/rr1E9ZsGciGvKPs8R2xYGCacuf3z6K1YKDz182fd+fY3cn3pMqXQ==}
